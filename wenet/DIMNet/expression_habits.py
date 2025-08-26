@@ -55,6 +55,10 @@ class ExpressionHabitModule(BaseEncoder):
         n_expert: int = 8,
         n_expert_activated: int = 2,
         num_classes: int = 30,
+        # 地理信息相关参数
+        use_geo_features: bool = True,
+        geo_feature_dim: int = 32,
+        geo_feature_extractor: torch.nn.Module = None,
     ):
         """Construct ConformerEncoder
 
@@ -204,6 +208,27 @@ class ExpressionHabitModule(BaseEncoder):
             ]
         )
         self.loss_fn = torch.nn.CrossEntropyLoss(weight=weights)
+        
+        # 地理信息特征相关组件
+        self.use_geo_features = use_geo_features
+        self.geo_feature_dim = geo_feature_dim
+        self.geo_feature_extractor = geo_feature_extractor
+        
+        if self.use_geo_features:
+            # 地理特征融合层
+            self.geo_fusion = torch.nn.Sequential(
+                torch.nn.Linear(output_size + geo_feature_dim, output_size),
+                torch.nn.ReLU(),
+                torch.nn.Dropout(dropout_rate)
+            )
+            
+            # 地理信息注意力机制
+            self.geo_attention = torch.nn.MultiheadAttention(
+                embed_dim=output_size,
+                num_heads=attention_heads,
+                dropout=attention_dropout_rate,
+                batch_first=True
+            )
 
     def forward(
         self,
@@ -212,6 +237,8 @@ class ExpressionHabitModule(BaseEncoder):
         labels: torch.Tensor,
         decoding_chunk_size: int = 0,
         num_decoding_left_chunks: int = -1,
+        geo_features: Optional[torch.Tensor] = None,
+        city_indices: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Forward pass for ExpressionHabitModule
@@ -261,6 +288,33 @@ class ExpressionHabitModule(BaseEncoder):
             xs = self.after_norm(xs)
 
         expression_habit_feats = self.linear(xs)
+        
+        # 集成地理信息特征
+        if self.use_geo_features and geo_features is not None:
+            # 扩展地理特征到序列长度
+            batch_size, seq_len, feat_dim = xs.shape
+            geo_expanded = geo_features.unsqueeze(1).expand(batch_size, seq_len, -1)
+            
+            # 特征融合
+            combined_feats = torch.cat([xs, geo_expanded], dim=-1)
+            fused_feats = self.geo_fusion(combined_feats)
+            
+            # 地理信息引导的注意力
+            geo_attn_out, _ = self.geo_attention(fused_feats, fused_feats, fused_feats)
+            expression_habit_feats = self.linear(geo_attn_out)
+            xs = geo_attn_out
+        elif self.use_geo_features and city_indices is not None and self.geo_feature_extractor is not None:
+            # 如果有城市索引但没有预计算的地理特征，动态提取
+            geo_features = self.geo_feature_extractor(city_indices)
+            batch_size, seq_len, feat_dim = xs.shape
+            geo_expanded = geo_features.unsqueeze(1).expand(batch_size, seq_len, -1)
+            
+            combined_feats = torch.cat([xs, geo_expanded], dim=-1)
+            fused_feats = self.geo_fusion(combined_feats)
+            
+            geo_attn_out, _ = self.geo_attention(fused_feats, fused_feats, fused_feats)
+            expression_habit_feats = self.linear(geo_attn_out)
+            xs = geo_attn_out
 
         xs = xs.permute(0, 2, 1)  # (B, D, T)
         xs = self.pooling(xs).squeeze(-1)  # (B, D)
@@ -277,6 +331,8 @@ class ExpressionHabitModule(BaseEncoder):
         xs_lens: torch.Tensor,
         decoding_chunk_size: int = 0,
         num_decoding_left_chunks: int = -1,
+        geo_features: Optional[torch.Tensor] = None,
+        city_indices: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         T = xs.size(1)
         masks = ~make_pad_mask(xs_lens, T).unsqueeze(1)  # (B, 1, T)
@@ -306,5 +362,26 @@ class ExpressionHabitModule(BaseEncoder):
             xs = self.after_norm(xs)
 
         expression_habit_feats = self.linear(xs)
+        
+        # 集成地理信息特征（推理时也需要）
+        if self.use_geo_features and geo_features is not None:
+            batch_size, seq_len, feat_dim = xs.shape
+            geo_expanded = geo_features.unsqueeze(1).expand(batch_size, seq_len, -1)
+            
+            combined_feats = torch.cat([xs, geo_expanded], dim=-1)
+            fused_feats = self.geo_fusion(combined_feats)
+            
+            geo_attn_out, _ = self.geo_attention(fused_feats, fused_feats, fused_feats)
+            expression_habit_feats = self.linear(geo_attn_out)
+        elif self.use_geo_features and city_indices is not None and self.geo_feature_extractor is not None:
+            geo_features = self.geo_feature_extractor(city_indices)
+            batch_size, seq_len, feat_dim = xs.shape
+            geo_expanded = geo_features.unsqueeze(1).expand(batch_size, seq_len, -1)
+            
+            combined_feats = torch.cat([xs, geo_expanded], dim=-1)
+            fused_feats = self.geo_fusion(combined_feats)
+            
+            geo_attn_out, _ = self.geo_attention(fused_feats, fused_feats, fused_feats)
+            expression_habit_feats = self.linear(geo_attn_out)
 
         return expression_habit_feats

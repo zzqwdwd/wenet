@@ -120,9 +120,21 @@ class DIMNet(ASRModel):
 
         # 3. Expression Habit Module
         if self.expression_habit_weight != 0.0:
+            # 获取地理信息特征（如果可用）
+            geo_features = None
+            city_indices = None
+            if 'geo_features' in batch:
+                geo_features = batch['geo_features'].to(device)
+            elif 'city_indices' in batch:
+                city_indices = batch['city_indices'].to(device)
+                
             expression_habit_feats, loss_expression_habit = (
                 self.expression_habit_modelu(
-                    encoder_out, encoder_out_lens, expression_habit_labels
+                    encoder_out, 
+                    encoder_out_lens, 
+                    expression_habit_labels,
+                    geo_features=geo_features,
+                    city_indices=city_indices
                 )
             )
         else:
@@ -269,8 +281,19 @@ class DIMNet(ASRModel):
         ctc_probs = self.ctc_logprobs(ctc_encoder_out, blank_penalty, blank_id)
 
         # 3. Expression Habit Module
+        # 注意：推理时可能没有地理信息，需要从infos中获取
+        geo_features = None
+        city_indices = None
+        if infos and 'geo_features' in infos:
+            geo_features = infos['geo_features']
+        elif infos and 'city_indices' in infos:
+            city_indices = infos['city_indices']
+            
         expression_habit_feats = self.expression_habit_modelu.forward_expression_habit(
-            encoder_out, encoder_out_lens
+            encoder_out, 
+            encoder_out_lens,
+            geo_features=geo_features,
+            city_indices=city_indices
         )
 
         # 4. LASAS AR

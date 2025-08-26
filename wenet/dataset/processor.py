@@ -624,6 +624,20 @@ def padding(data):
             [sample[i]["expression_habit"] for i in order], dtype=torch.int64
         )
         batch["expression_habits"] = expression_habits
+    if "city_idx" in sample[0]:
+        city_indices = torch.tensor(
+            [sample[i]["city_idx"] for i in order], dtype=torch.int64
+        )
+        batch["city_indices"] = city_indices
+    if "city_lat" in sample[0] and "city_lng" in sample[0]:
+        city_coords = torch.tensor(
+            [[sample[i]["city_lat"], sample[i]["city_lng"]] for i in order], 
+            dtype=torch.float32
+        )
+        batch["city_coords"] = city_coords
+    if "city" in sample[0]:
+        cities = [sample[i]["city"] for i in order]
+        batch["cities"] = cities
     return batch
 
 
@@ -644,3 +658,83 @@ class DynamicBatchWindow:
             self.longest_frames = new_sample_frames
             return True
         return False
+
+# 添加地理信息处理的导入
+try:
+    from wenet.DIMNet.city_geo_mapping import get_city_coordinates, CITY_GEO_MAPPING
+    from wenet.DIMNet.geo_vae import GeographicVAE, GeoFeatureExtractor
+    GEO_AVAILABLE = True
+except ImportError:
+    GEO_AVAILABLE = False
+    logging.warning("Geographic features not available. Please check DIMNet installation.")
+
+
+def parse_city_geo(sample, city_to_idx_mapping=None, geo_feature_extractor=None):
+    """
+    解析城市地理信息特征
+    
+    Args:
+        sample: 包含说话者信息的样本字典
+        city_to_idx_mapping: 城市名到索引的映射
+        geo_feature_extractor: 地理特征提取器
+        
+    Returns:
+        sample: 添加了地理信息的样本字典
+    """
+    if not GEO_AVAILABLE:
+        logging.warning("Geographic features not available, skipping geo processing.")
+        return sample
+        
+    if 'speaker' not in sample:
+        logging.warning("No speaker information found, cannot extract city info.")
+        return sample
+        
+    # 从说话者ID获取城市信息 (需要spk2city映射文件)
+    if 'city' in sample:
+        city_name = sample['city']
+    else:
+        # 如果没有直接的city字段，尝试从speaker_table中获取
+        speaker_id = sample.get('speaker', '')
+        # 这里需要实现从speaker_id到city的映射逻辑
+        # 暂时先跳过
+        logging.debug(f"No city info for speaker {speaker_id}")
+        return sample
+    
+    # 获取城市索引
+    if city_to_idx_mapping and city_name in city_to_idx_mapping:
+        sample['city_idx'] = city_to_idx_mapping[city_name]
+    else:
+        sample['city_idx'] = 0  # 默认未知城市
+    
+    # 获取经纬度坐标
+    lat, lng = get_city_coordinates(city_name)
+    if lat is not None and lng is not None:
+        sample['city_lat'] = lat
+        sample['city_lng'] = lng
+    else:
+        sample['city_lat'] = 0.0
+        sample['city_lng'] = 0.0
+        
+    return sample
+
+
+def add_geo_features_to_batch(batch, geo_feature_extractor=None):
+    """
+    为批次添加地理特征
+    
+    Args:
+        batch: 训练批次字典
+        geo_feature_extractor: 地理特征提取器
+        
+    Returns:
+        batch: 添加了地理特征的批次
+    """
+    if not GEO_AVAILABLE or geo_feature_extractor is None:
+        return batch
+        
+    if 'city_indices' in batch:
+        city_indices = batch['city_indices']
+        geo_features = geo_feature_extractor(city_indices)
+        batch['geo_features'] = geo_features
+        
+    return batch
